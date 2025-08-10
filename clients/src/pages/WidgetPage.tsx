@@ -9,22 +9,16 @@ import defaultAvatar from '../assets/Avatar.png';
 
 const filters = ['Интересные', 'Популярные', 'За месяц', 'За неделю'];
 
-//для очистки от всех <img>
+// удаляем <img> из текста
 function cleanHtml(html: string) {
     if (typeof window === 'undefined') return html;
-
     const parser = new DOMParser();
     const doc = parser.parseFromString(html, 'text/html');
-    const imgs = doc.querySelectorAll('img');
-
-    imgs.forEach(img => {
-        img.remove();
-    });
-
+    doc.querySelectorAll('img').forEach(img => img.remove());
     return doc.body.innerHTML;
 }
 
-// Функция вывода аватара с fallback'ом
+// fallback-аватар
 const getAvatarSrc = (avatar: string) => {
     if (!avatar || avatar.startsWith('https://i.sstatic.net')) {
         return defaultAvatar;
@@ -32,61 +26,37 @@ const getAvatarSrc = (avatar: string) => {
     return avatar;
 };
 
-const QuestionItem = React.memo(({ q, onClick }: { q: Question; onClick: () => void }) => {
-    return (
-        <li className={styles.item} onClick={onClick}>
-            <div className={styles.row}>
-                <div className={styles.stats}>
-                    <div className={styles.stat}>
-                        <strong>{q.votes}</strong>
-                        <span>голосов</span>
-                    </div>
-                    <div className={styles.stat}>
-                        <strong>{q.answers}</strong>
-                        <span>ответов</span>
-                    </div>
-                    <div className={styles.stat}>
-                        <strong>{q.views}</strong>
-                        <span>показов</span>
-                    </div>
+const QuestionItem = React.memo(({ q, onClick }: { q: Question; onClick: () => void }) => (
+    <li className={styles.item} onClick={onClick}>
+        <div className={styles.row}>
+            <div className={styles.stats}>
+                <div className={styles.stat}><strong>{q.votes}</strong><span>голосов</span></div>
+                <div className={styles.stat}><strong>{q.answers}</strong><span>ответов</span></div>
+                <div className={styles.stat}><strong>{q.views}</strong><span>показов</span></div>
+            </div>
+            <div className={styles.content}>
+                <h3 className={styles.questionTitle}>{q.title}</h3>
+                <div
+                    className={styles.body}
+                    dangerouslySetInnerHTML={{ __html: cleanHtml(q.body) }}
+                />
+                <div className={styles.tags}>
+                    {q.tags.map(tag => <span key={tag} className={styles.tag}>{tag}</span>)}
                 </div>
-
-                <div className={styles.content}>
-                    <h3 className={styles.questionTitle}>{q.title}</h3>
-                    <div
-                        className={styles.body}
-                        dangerouslySetInnerHTML={{ __html: cleanHtml(q.body) }}
+                <div className={styles.footer}>
+                    <img
+                        className={styles.avatar}
+                        src={getAvatarSrc(q.avatar)}
+                        alt={q.author}
+                        onError={(e) => { e.currentTarget.src = defaultAvatar; }}
                     />
-
-                    <div className={styles.tags}>
-                        {q.tags.map((tag) => (
-                            <span key={tag} className={styles.tag}>
-                                {tag}
-                            </span>
-                        ))}
-                    </div>
-
-                    <div className={styles.footer}>
-                        <img
-                            className={styles.avatar}
-                            src={getAvatarSrc(q.avatar)}
-                            alt={q.author}
-                            onError={(e) => {
-                                e.currentTarget.src = defaultAvatar;
-                            }}
-                        />
-                        <span className={styles.author}>{q.author}</span>
-                        <span className={styles.time}>• {new Date(q.time).toLocaleString()}</span>
-                    </div>
+                    <span className={styles.author}>{q.author}</span>
+                    <span className={styles.time}>• {new Date(q.time).toLocaleString()}</span>
                 </div>
             </div>
-        </li>
-    );
-});
-
-const handleClick = () => {
-    window.parent.postMessage({ type: 'openCreateQuestion' }, '*');
-};
+        </div>
+    </li>
+));
 
 const WidgetPage = () => {
     const questions = useSelector((state: RootState) => state.questions.items);
@@ -94,11 +64,26 @@ const WidgetPage = () => {
     const [activeFilter, setActiveFilter] = useState('Интересные');
     const dispatch = useDispatch();
 
+    // Приём сообщений от других микрофронтов
+    useEffect(() => {
+        const handler = (event: MessageEvent) => {
+            if (event.data?.type === 'NEW_QUESTION') {
+                const newQ: Question = event.data.payload;
+                // Дедупликация по id
+                if (!questions.some(q => q.id === newQ.id)) {
+                    dispatch(setQuestions([...questions, newQ]));
+                }
+            }
+        };
+        window.addEventListener('message', handler);
+        return () => window.removeEventListener('message', handler);
+    }, [dispatch, questions]);
+
     useEffect(() => {
         fetch('/stackoverflow-questions.json')
-            .then((res) => res.json())
+            .then(res => res.json())
             .then((data) => {
-                const questions: Question[] = data.map((q: any) => ({
+                const loadedQuestions: Question[] = data.map((q: any) => ({
                     id: q.question_id.toString(),
                     title: q.title,
                     body: q.body,
@@ -110,51 +95,44 @@ const WidgetPage = () => {
                     answers: q.answer_count || 0,
                     views: q.view_count || 0,
                 }));
-                dispatch(setQuestions(questions));
+                // Дедупликация при загрузке
+                const uniqueQuestions = loadedQuestions.filter(
+                    (q, index, arr) => arr.findIndex(item => item.id === q.id) === index
+                );
+                dispatch(setQuestions(uniqueQuestions));
             })
             .catch(console.error);
     }, [dispatch]);
 
     const filteredQuestions = useMemo(() => {
         const now = Date.now();
-
         switch (activeFilter) {
             case 'Популярные':
                 return [...questions].sort((a, b) => b.votes - a.votes);
-
             case 'За месяц':
                 return questions
-                    .filter((q) => {
-                        const diffDays = (now - q.time) / (1000 * 60 * 60 * 24);
-                        return diffDays <= 30;
-                    })
+                    .filter(q => (now - q.time) / (1000 * 60 * 60 * 24) <= 30)
                     .sort((a, b) => b.time - a.time);
-
             case 'За неделю':
                 return questions
-                    .filter((q) => {
-                        const diffDays = (now - q.time) / (1000 * 60 * 60 * 24);
-                        return diffDays <= 7;
-                    })
+                    .filter(q => (now - q.time) / (1000 * 60 * 60 * 24) <= 7)
                     .sort((a, b) => b.time - a.time);
-
-            case 'Интересные':
             default:
                 return [...questions].sort((a, b) => b.time - a.time);
         }
     }, [questions, activeFilter]);
 
+    // Отправка события в другой микрофронт при создании вопроса
+    const handleAskClick = () => {
+        window.parent.postMessage({ type: 'OPEN_CREATE_QUESTION' }, '*');
+        // либо navigate('/ask') если хотим локально
+    };
+
     return (
         <div className={styles.widget}>
             <div className={styles.header}>
                 <div className={styles.title}>
-                    <svg
-                        width="20"
-                        height="20"
-                        viewBox="0 0 20 20"
-                        fill="none"
-                        xmlns="http://www.w3.org/2000/svg"
-                    >
+                    <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
                         <rect x="1" y="1" width="7" height="7" stroke="#8B8A8A" strokeWidth="2"/>
                         <rect x="12" y="12" width="7" height="7" stroke="#8B8A8A" strokeWidth="2"/>
                         <rect x="1" y="12" width="7" height="7" stroke="#8B8A8A" strokeWidth="2"/>
@@ -162,22 +140,21 @@ const WidgetPage = () => {
                     </svg>
                     <h2>Вопросы</h2>
                 </div>
-                {/*<button onClick={() => navigate('/ask')} className={styles.askBtn}>*/}
-                {/*    Задать вопрос*/}
-                {/*</button>*/}
-                <button onClick={handleClick}>Задать вопрос</button>
-
+                <button onClick={handleAskClick} className={styles.askBtn}>
+                    Задать вопрос
+                </button>
             </div>
 
             <div className={styles.line_active}>
-            <h3>Активные</h3>
+                <h3>Активные</h3>
                 <span></span>
             </div>
+
             <div className={styles.contentWrapper}>
                 <div className={styles.filtersRow}>
-                    <input type="text" placeholder="Поиск..." className={styles.search} />
+                    <input type="text" placeholder="Поиск..." className={styles.search}/>
                     <div className={styles.filters}>
-                        {filters.map((filter) => (
+                        {filters.map(filter => (
                             <button
                                 key={filter}
                                 className={`${styles.filterBtn} ${
@@ -192,10 +169,24 @@ const WidgetPage = () => {
                 </div>
 
                 <ul className={styles.list}>
-                    {filteredQuestions.map((q) => (
-                        <QuestionItem key={q.id} q={q} onClick={() => navigate(`/question/${q.id}`)} />
+                    {filteredQuestions.map(q => (
+                        <QuestionItem key={q.id} q={q} onClick={() => navigate(`/question/${q.id}`)}/>
                     ))}
                 </ul>
+                <div
+                    className={styles.allQuestionsLink}
+                    onClick={() => {
+                        window.parent.postMessage({type: 'OPEN_ALL_QUESTIONS'}, '*');
+                    }}
+                    style={{
+                        marginTop: '12px',
+                        color: '#007bff',
+                        cursor: 'pointer',
+                        textDecoration: 'underline',
+                    }}
+                >
+                    Посмотреть все вопросы
+                </div>
             </div>
         </div>
     );
